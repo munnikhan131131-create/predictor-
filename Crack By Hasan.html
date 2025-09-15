@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Prediction Debugger</title>
+  <style>
+    body{background:#0f0f11;color:#eee;font-family:Arial,Helvetica,sans-serif;padding:16px}
+    h1{color:#00ffd1}
+    .box{background:#141416;padding:12px;border-radius:8px;margin-bottom:12px;border:1px solid #222}
+    #predictionBox{font-size:16px}
+    #debugBox{font-family:monospace;font-size:12px;max-height:220px;overflow:auto;padding:8px;background:#0b0b0b;border-radius:6px;border:1px solid #222}
+    .err{color:#ff6060}
+    .ok{color:#7cffb2}
+    table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{border:1px solid #222;padding:6px;text-align:center;font-size:13px}
+    th{background:#101012}
+    .dot{display:inline-block;width:12px;height:12px;border-radius:50%}
+    .dot.green{background:lime}
+    .dot.red{background:red}
+    .dot.violet{background:violet}
+    #controls{margin-bottom:8px}
+    button{padding:6px 10px;border-radius:6px;border:0;background:#1e7fff;color:#fff;cursor:pointer}
+  </style>
+</head>
+<body>
+  <h1>🔍 Prediction Debugger</h1>
+
+  <div class="box">
+    <div id="liveTime">Live Time: --:--:--</div>
+    <div id="currentPeriod">Current Period: Loading...</div>
+  </div>
+
+  <div class="box" id="predictionBox">Prediction: <span id="predText">Loading...</span></div>
+
+  <div class="box">
+    <div id="controls">
+      <button id="btnRefresh">Manual Refresh</button>
+      <label style="margin-left:10px"><input type="checkbox" id="chkVerbose" /> Verbose logs</label>
+    </div>
+
+    <table>
+      <thead>
+        <tr><th>Period</th><th>Number</th><th>Size</th><th>Color</th></tr>
+      </thead>
+      <tbody id="resultBody"><tr><td colspan="4">Loading...</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="box">
+    <strong>Debug Log:</strong>
+    <div id="debugBox"></div>
+  </div>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+
+  const CURRENT_API = 'https://api.bdg88zf.com/api/webapi/GetGameIssue';
+  const HISTORY_API = 'https://draw.ar-lottery01.com/WinGo/WinGo_1M/GetHistoryIssuePage.json';
+
+  const REQUEST_DATA = {
+    typeId: 1,
+    language: 0,
+    random: "e7fe6c090da2495ab8290dac551ef1ed",
+    signature: "1F390E2B2D8A55D6930E57FD905AE73A7",
+    timestamp: 1723726679
+  };
+
+  const debugBox = document.getElementById('debugBox');
+  const predText = document.getElementById('predText');
+  const currentPeriodEl = document.getElementById('currentPeriod');
+  const resultBody = document.getElementById('resultBody');
+  const chkVerbose = document.getElementById('chkVerbose');
+
+  function nowTime(){ return new Date().toLocaleTimeString('en-GB',{hour12:false}); }
+  function log(msg, level='info'){
+    const line = `[${nowTime()}] ${msg}`;
+    if(chkVerbose.checked || level==='error') {
+      const p = document.createElement('div');
+      p.textContent = line;
+      if(level==='error') p.classList.add('err');
+      debugBox.appendChild(p);
+      debugBox.scrollTop = debugBox.scrollHeight;
+    }
+    console.log(line);
+  }
+  function showUserError(text){
+    predText.innerHTML = `<span class="err">${text}</span>`;
+    log('USER ERROR: '+text,'error');
+  }
+
+  function getBigSmall(num){ return num >= 5 ? 'Big' : 'Small'; }
+  function getColorType(num){
+    if([1,3,7,9].includes(num)) return 'Green';
+    if([2,4,6,8].includes(num)) return 'Red';
+    return 'Violet';
+  }
+
+  async function debugFetch(url, options){
+    log(`-> Fetching ${url} ${options?JSON.stringify(options,null,2):''}`);
+    try{
+      const controller = new AbortController();
+      const id = setTimeout(()=>controller.abort(), 15000);
+      const combined = options ? {...options, signal: controller.signal} : {signal: controller.signal};
+      const res = await fetch(url, combined);
+      clearTimeout(id);
+      log(`<-- ${url} responded: status ${res.status}`);
+      let text = await res.text();
+      // try parse
+      try{
+        const json = JSON.parse(text);
+        log(`<-- ${url} JSON parsed`);
+        return {ok: res.ok, status: res.status, json, text};
+      }catch(parseErr){
+        log(`<-- ${url} response is not JSON (parse error)`, 'error');
+        return {ok: res.ok, status: res.status, json: null, text};
+      }
+    }catch(err){
+      log(`Fetch error for ${url}: ${err.message}`, 'error');
+      return {ok:false, error:err};
+    }
+  }
+
+  function getPrediction(history){
+    // keep original logic but safe-check
+    if(!Array.isArray(history) || history.length===0) return null;
+    const sizeList = history.map(h => getBigSmall(parseInt(h.number)));
+    const bigCount = sizeList.filter(s=>s==='Big').length;
+    const smallCount = sizeList.length - bigCount;
+    let streakSize = sizeList[0], streakCount = 1;
+    for(let i=1;i<sizeList.length;i++){ if(sizeList[i]===streakSize) streakCount++; else break; }
+    let predicted = '';
+    const recentPattern = sizeList.slice(0,3).join(',');
+    for(let i=3;i<sizeList.length-3;i++){
+      const pattern = sizeList.slice(i,i+3).join(',');
+      if(pattern===recentPattern){ predicted = sizeList[i+3]; break; }
+    }
+    if(!predicted){
+      if(bigCount > smallCount + 2) predicted = 'Small';
+      else if(smallCount > bigCount + 2) predicted = 'Big';
+      else predicted = sizeList[0] === 'Big' ? 'Small' : 'Big';
+    }
+    if(streakCount >= 3) predicted = streakSize === 'Big' ? 'Small' : 'Big';
+    return predicted;
+  }
+
+  async function loadCurrentPeriod(){
+    const resp = await debugFetch(CURRENT_API, {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(REQUEST_DATA)
+    });
+    if(!resp.ok){
+      if(resp.status) showUserError(`CurrentPeriod API returned status ${resp.status}. Check signature/timestamp or CORS.`);
+      else showUserError('Network error calling Current API. See debug log.');
+      return null;
+    }
+    if(!resp.json){
+      showUserError('Current API response not JSON. See debug log.');
+      return null;
+    }
+    // try common locations:
+    const issue = resp.json?.data?.issueNumber ?? resp.json?.issueNumber ?? resp.json?.data?.issue ?? null;
+    log(`Detected issueNumber: ${issue}`);
+    return issue || null;
+  }
+
+  async function loadHistory(){
+    const resp = await debugFetch(HISTORY_API + '?ts=' + Date.now());
+    if(!resp.ok){
+      showUserError(`History API returned status ${resp.status || 'network error'}.`);
+      return null;
+    }
+    if(!resp.json){
+      showUserError('History API response not JSON.');
+      return null;
+    }
+    // try to find list
+    const list = resp.json?.data?.list ?? resp.json?.list ?? null;
+    if(!Array.isArray(list)){
+      showUserError('History data format not as expected (no data.list). See debug log.');
+      log('Full history JSON: ' + JSON.stringify(resp.json));
+      return null;
+    }
+    return list;
+  }
+
+  function renderHistory(list){
+    resultBody.innerHTML = '';
+    list.slice(0,10).forEach(item=>{
+      const num = parseInt(item.number);
+      const size = getBigSmall(num);
+      const color = getColorType(num).toLowerCase();
+      const dot = `<span class="dot ${color}"></span>`;
+      const tr = `<tr><td>${item.issueNumber}</td><td>${num}</td><td>${size}</td><td>${dot}</td></tr>`;
+      resultBody.innerHTML += tr;
+    });
+  }
+
+  async function loadAndPredict(){
+    // quick local checks
+    if(location.protocol === 'file:'){
+      showUserError('You are opening file:// — fetch() often blocked. Run a local server (see instructions below).');
+      log('Detected file:// protocol. Recommend using local http server.', 'error');
+      return;
+    }
+
+    document.getElementById('liveTime').innerText = 'Live Time: ' + nowTime();
+
+    const current = await loadCurrentPeriod();
+    if(!current){
+      currentPeriodEl.innerText = 'Current Period: Unavailable';
+      return;
+    }
+    currentPeriodEl.innerText = 'Current Period: ' + current;
+
+    const list = await loadHistory();
+    if(!list){ return; }
+    // render
+    renderHistory(list);
+
+    // prediction logic + accuracy tracking
+    const lastPeriod = localStorage.getItem('lastShownPeriod');
+    if(current !== lastPeriod){
+      const prediction = getPrediction(list) || 'N/A';
+      // check previous result
+      const lastResult = getBigSmall(parseInt(list[0].number));
+      let total = parseInt(localStorage.getItem('totalPredictions') || '0');
+      let wins = parseInt(localStorage.getItem('winCount') || '0');
+      if(localStorage.getItem('lastPrediction')){
+        total++;
+        if(localStorage.getItem('lastPrediction') === lastResult) wins++;
+      }
+      localStorage.setItem('totalPredictions', total);
+      localStorage.setItem('winCount', wins);
+      const accuracy = total>0 ? ((wins/total)*100).toFixed(1) : '0.0';
+      predText.innerHTML = `${prediction} <span style="font-size:13px;color:#ccc">(Accuracy ${accuracy}% — ${wins}/${total})</span>`;
+      localStorage.setItem('lastPrediction', prediction);
+      localStorage.setItem('lastShownPeriod', current);
+      log(`Predicted: ${prediction} — lastResult: ${lastResult} — accuracy ${accuracy}%`);
+    } else {
+      log('No new period yet. Skipping prediction update.');
+    }
+  }
+
+  // initial run + interval
+  loadAndPredict();
+  const intervalId = setInterval(loadAndPredict, 7000);
+
+  // manual refresh button
+  document.getElementById('btnRefresh').addEventListener('click', () => { loadAndPredict(); });
+
+  // Helpful instructions to user (visible in debug)
+  log('If you see CORS errors in console, run via a local HTTP server. Example (python): "python -m http.server 8000" then open http://localhost:8000/yourfile.html', 'info');
+  log('Open Browser Console (F12) → Network tab → check the requests to APIs and response status/text.');
+
+});
+</script>
+</body>
+</html>
